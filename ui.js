@@ -1,0 +1,94 @@
+const $=id=>document.getElementById(id),mini=location.hash==='#dock'
+const modes={work:['Работа','Почта, документы и встречи','#70c1b2'],development:['Разработка','Редактор, терминал и инструменты','#a895eb'],gaming:['Игры','Лаунчер, игра и голосовой чат','#ec865e']}
+const ids=Object.keys(modes),keys=['dock','left','opacity','auto']
+let s,selected,stats
+function element(parent,tag,text,cls,fn){
+ const el=document.createElement(tag);el.className=cls||'';el.textContent=text
+ if(fn)el.onclick=fn
+ parent.append(el);return el
+}
+async function call(...args){
+ const res=await nx.call(...args)
+ if(res?.error||typeof res==='string')$('reply').textContent=res.error||res
+ return res
+}
+function metrics(){
+ if(!stats)return
+ for(const [i,k] of ['cpu','ram','gpu'].entries()){
+  const el=$(k),v=stats[k]
+  el.style.setProperty('--v',(v??0)+'%');el.textContent=v==null?'—':v+'%'
+  el.title=['CPU','RAM','GPU · 3D'][i]+': '+el.textContent
+ }
+ $('hardware').textContent=[stats.model,stats.total+' ГБ RAM',stats.video].filter(Boolean).join(' · ')
+}
+function render(){
+ if(mini){
+  $('rail').className=s.left?'left':''
+  $('current').textContent=modes[s.active][0]
+  return
+ }
+ const id=selected,[title,desc,tone]=modes[id]
+ $('list').replaceChildren()
+ ids.forEach((key,i)=>element($('list'),'button',['◫','⌘','◇'][i]+'　'+modes[key][0],id===key?'on':'',()=>{selected=key;render()}))
+ $('status').textContent=s.active===id?'●　ТЕКУЩИЙ ПРОФИЛЬ':'○　ПРОСМОТР'
+ $('title').textContent=title;$('desc').textContent=desc
+ document.body.style.setProperty('--tone',tone)
+ $('apps').replaceChildren()
+ if(!s.apps[id].length)element($('apps'),'p','Добавь файлы .exe для запуска вместе с профилем.')
+ s.apps[id].forEach((f,i)=>{
+  const row=element($('apps'),'div','','row')
+  element(row,'span',f.split(/[\\/]/).pop()).title=f
+  element(row,'button','Убрать','',()=>call('remove',id,i))
+ })
+ $('power').checked=!!s.power[id]
+ $('reset').disabled=!s.restore
+ keys.forEach(k=>$(k)[k==='opacity'?'value':'checked']=s[k])
+ $('history').replaceChildren()
+ s.results.forEach(r=>{
+  const row=element($('history'),'div','','row')
+  element(row,'span',modes[r.id][0]+'　'+new Date(r.time).toLocaleString('ru'))
+  element(row,'b',r.ms+' мс')
+ })
+}
+async function start(){
+ const init=await call('init');s=init.state;stats=init.stats;selected=s.active
+ if(mini){document.body.className='mini';$('rail').hidden=false}
+ const host=mini?$('rail'):$('meters')
+ ;['cpu','ram','gpu'].forEach((k,i)=>{
+  const line=mini?host:element(host,'div','','meter')
+  const ring=element(line,'div','','ring');ring.id=k;ring.style.setProperty('--c',['#fa885d','#6cdfb4','#f3d567'][i])
+  if(!mini)element(line,'span',['CPU','RAM','GPU 3D'][i])
+ })
+ if(mini){
+  element(host,'button','✧','',()=>call('open')).title='Открыть NEXORA'
+  const f=element(host,'div','');f.id='fly';f.hidden=true
+  element(f,'small','KAIZEN　/　').id='label';element(f,'b','').id='current'
+  ids.forEach(k=>element(f,'button',modes[k][0],'',async()=>{await call('open');await call('apply',k)}))
+  host.onmouseenter=()=>{call('expand',true);f.hidden=false}
+  document.documentElement.onmouseleave=()=>{call('expand',false);f.hidden=true}
+ }else{
+  for(let i=0;i<17;i++)element($('art'),'i','').style.setProperty('--i',i)
+  const dlg=document.querySelector('dialog')
+  ids.forEach(k=>element($('start'),'button',modes[k][0]+'　→','',()=>{selected=k;call('setup',k);dlg.close();render()}))
+  if(s.first)dlg.showModal()
+  $('power').onchange=e=>call('power',selected,e.target.checked)
+  keys.forEach(k=>$(k).onchange=e=>call('setting',k,k==='opacity'?e.target.value:e.target.checked))
+  document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{
+   document.querySelectorAll('section').forEach(el=>el.hidden=el.id!==b.dataset.page)
+   document.querySelectorAll('[data-page]').forEach(el=>el.classList.toggle('on',b===el))
+  })
+  document.querySelector('[data-page]').click()
+  document.querySelectorAll('[data-do]').forEach(b=>b.onclick=async()=>{
+   const op=b.dataset.do
+   if(op==='voice')$('reply').textContent='Слушаю до 7 секунд…'
+   if(op==='test')$('reply').textContent='Идёт измерение…'
+   b.disabled=true
+   try{await call(op,selected)}finally{b.disabled=op==='reset'&&!s.restore}
+  })
+  document.querySelector('form').onsubmit=e=>{e.preventDefault();call('command',$('command').value);$('command').value=''}
+ }
+ nx.listen('state',v=>{if(s.active!==v.active)selected=v.active;s=v;render()})
+ nx.listen('stats',v=>{stats=v;metrics()})
+ render();metrics()
+}
+start()
