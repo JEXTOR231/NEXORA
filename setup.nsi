@@ -2,7 +2,7 @@ Unicode True
 RequestExecutionLevel user
 SilentInstall silent
 Name "NEXORA Setup"
-OutFile "NEXORA-Setup-0.4.0-x64.exe"
+OutFile "NEXORA-Setup-0.4.1-x64.exe"
 SetCompressor zlib
 SetCompress auto
 !ifndef PAYLOAD

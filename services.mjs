@@ -51,10 +51,10 @@ export async function models(request=fetch){
  if(!res.ok)throw Error('Ollama недоступна')
  return (await res.json()).models.filter(m=>!m.remote_host&&!m.remote_model&&!/cloud/i.test(m.name)).map(m=>m.name)
 }
-export async function ask(model,text,stats,active,history,request=fetch){
+export async function ask(model,text,stats,active,history,request=fetch,report=''){
  if(!(await models(request)).includes(model))throw Error('Выбери установленную модель')
  const {cpu,ram,gpu,total,video}=stats
- const system='Ты Kaizen, помощник NEXORA. Отвечай кратко по-русски. Ты не выполняешь команды. Не предлагай отключать защиту, менять BIOS или разгонять железо. Объясняй неопределённость. Текущие показатели в процентах, total в ГБ: '+JSON.stringify({cpu,ram,gpu,total,video,active})
+ const system='Ты Kaizen, помощник NEXORA. Отвечай кратко по-русски. Ты не выполняешь команды. Не предлагай отключать защиту, менять BIOS или разгонять железо. Объясняй неопределённость. Текущие показатели в процентах, total в ГБ: '+JSON.stringify({cpu,ram,gpu,total,video,active})+(report?'\nРезультаты диагностики Windows. Не проси повторно данные, которые здесь уже есть. Опирайся на замер, не додумывай показатели. Приведи один безопасный следующий шаг.\n'+report:'')
  const res=await request(local+'chat',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(90000),body:JSON.stringify({model,keep_alive:0,stream:false,messages:[{role:'system',content:system},...history.slice(-6),{role:'user',content:text}],options:{num_predict:240,num_thread:2}})})
  if(!res.ok)throw Error('Ошибка модели')
  const answer=(await res.json()).message?.content?.trim()

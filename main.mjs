@@ -1,3 +1,4 @@
+import {isDiagnostic,describeDiagnostics} from './diagnostics.mjs'
 import {latest,download,models,ask} from './services.mjs'
 import {app,BrowserWindow,ipcMain,dialog,screen,shell,globalShortcut} from 'electron'
 import {execFile,spawn} from 'node:child_process'
@@ -14,14 +15,21 @@ const ps=async(script,timeout=14000)=>(await run(sys('WindowsPowerShell/v1.0/pow
 const file=path.join(app.getPath('userData'),'settings-v1.json')
 let state={eco:true,check:true,fetchZip:false,model:'',apps:{work:[],gaming:[],development:[]},active:'work',dock:true,left:false,opacity:92,auto:false,power:{},restore:'',results:[],first:true}
 if(fs.existsSync(file))Object.assign(state,JSON.parse(fs.readFileSync(file,'utf8')))
-let main,dock,stats={cpu:null,ram:null,gpu:null,model:os.cpus()[0].model,total:Math.round(os.totalmem()/1073741824)},expanded=false,full=false
+let main,dock,stats={cpu:null,ram:null,gpu:null,model:os.cpus()[0].model,total:Math.round(os.totalmem()/1073741824)},expanded=false,full=process.platform==='win32'
 function emit(k,v){for(const w of [main,dock])if(w&&!w.isDestroyed())w.webContents.send(k,v)}
 function save(){fs.writeFileSync(file+'.new',JSON.stringify(state));fs.renameSync(file+'.new',file);emit('state',state)}
 function position(){
- const b=screen.getPrimaryDisplay().workArea,width=expanded?296:74,height=334
- dock.setBounds({x:state.left?b.x:b.x+b.width-width,y:b.y+Math.round((b.height-height)/2),width,height})
+ if(!dock || dock.isDestroyed())return
+ if(!state.dock || full){
+  if(expanded){expanded=false;dock.webContents.send('dock-collapse')}
+  dock.hide()
+  return
+ }
+ const area=screen.getPrimaryDisplay().workArea
+ const width=expanded?246:44,height=state.eco?128:166
+ dock.setBounds({x:state.left?area.x:area.x+area.width-width,y:area.y+Math.round((area.height-height)/2),width,height})
  dock.setOpacity(state.opacity/100)
- if(state.dock&&!full){if(!dock.isVisible())dock.showInactive()}else dock.hide()
+ if(!dock.isVisible())dock.showInactive()
 }
 const guid=/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i
 const power=async(...args)=>(await run(sys('powercfg.exe'),args,{windowsHide:true})).stdout
@@ -67,43 +75,93 @@ function tick(){
  stats.ram=Math.round(100*(1-os.freemem()/os.totalmem()))
  emit('stats',stats)
 }
-let lastForeground=''
-let watcher=null,timer=null
+let lastForeground='',watcher=null,timer=null,gpuTimer=null,gpuBusy=false
+async function sampleGPU(){
+ if(gpuBusy)return
+ gpuBusy=true
+ try{
+  const result=await ps(`$gpu = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine |
+   Where-Object Name -like '*engtype_3D')
+   $video = @(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name)
+   @{gpu = if($gpu){[Math]::Min(100,($gpu | Measure-Object UtilizationPercentage -Sum).Sum)};video=$video -join ', '} | ConvertTo-Json -Compress`,8000)
+  if(gpuTimer)Object.assign(stats,JSON.parse(result))
+ }catch{stats.gpu=null}
+ finally{gpuBusy=false}
+}
 function reschedule(){
  clearInterval(timer)
+ clearInterval(gpuTimer);gpuTimer=null
  const visible=main.isVisible()&&!main.isMinimized()
  const watching=state.dock||state.auto
- const need=process.platform==='win32'&&(watching||(!state.eco&&visible))
- if(watcher){watcher.kill();watcher=null}
- if(!watching)full=false
+ if(watcher){const previous=watcher;watcher=null;previous.kill()}
  stats.gpu=null
- if(need)monitor()
+ if(process.platform==='win32'){
+  full=true
+  if(watching)monitor()
+  if(!state.eco&&(visible||state.dock)){
+   gpuTimer=setInterval(()=>{if((state.dock&&!full)||(main.isVisible()&&!main.isMinimized()))void sampleGPU()},5000)
+   if(visible)void sampleGPU()
+  }
+ }
  if(visible||state.dock){
   tick()
   timer=setInterval(()=>{if(!full||(!main.isMinimized()&&main.isVisible()))tick()},state.eco?5000:1500)
  }
+ position()
 }
 function monitor(){
- const script='$eco=$'+state.eco+';'+fs.readFileSync(path.join(dir,'monitor.ps1'),'utf8')
- const proc=spawn(sys('WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,stdio:['ignore','pipe','ignore']})
- watcher=proc;let buffer=''
+ const script=fs.readFileSync(path.join(dir,'monitor.ps1'),'utf8')
+ const handle=dock.getNativeWindowHandle().readBigUInt64LE().toString()
+ const proc=spawn(sys('WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',script],{
+  windowsHide:true,stdio:['ignore','pipe','ignore'],
+  env:{...process.env,NEXORA_DOCK_HWND:handle,NEXORA_WATCH_APPS:state.auto?'1':'0'}
+ })
+ watcher=proc
+ let buffer=''
  proc.stdout.setEncoding('utf8').on('data',data=>{
   if(watcher!==proc)return
-  const parts=(buffer+data).split('\n');buffer=parts.pop()
-  for(const row of parts){
+  const lines=(buffer+data).split('\n')
+  buffer=lines.pop()
+  for(const row of lines){
    try{
-    const r=JSON.parse(row)
-    stats.gpu=r.gpu;stats.video=r.video
-    if(full!==r.full){full=r.full;expanded=false;position()}
-    if(state.auto&&r.path&&lastForeground!==r.path){
-     const ids=Object.keys(state.apps).filter(k=>state.apps[k][0]?.toLowerCase()===r.path.toLowerCase())
+    const reported=JSON.parse(row)
+    if(typeof reported.full!=='boolean')continue
+    if(full!==reported.full){full=reported.full;position()}
+    if(state.auto&&reported.path&&lastForeground!==reported.path){
+     const ids=Object.keys(state.apps).filter(k=>state.apps[k][0]?.toLowerCase()===reported.path.toLowerCase())
      if(ids.length===1&&ids[0]!==state.active){state.active=ids[0];save()}
     }
-    lastForeground=r.path
+    lastForeground=reported.path
    }catch{}
   }
  })
- proc.on('error',()=>{});proc.on('close',()=>{if(watcher===proc)watcher=null})
+ const unavailable=()=>{
+  if(watcher!==proc)return
+  watcher=null;full=true;position()
+ }
+ proc.on('error',unavailable)
+ proc.on('close',unavailable)
+}
+let diagnosticPending=null
+async function diagnose(question, useModel=false){
+ if(!diagnosticPending){
+  diagnosticPending=(async()=>{
+   let snapshot=null
+   if(process.platform==='win32'){
+    try{snapshot=JSON.parse(await ps(fs.readFileSync(path.join(dir,'diagnostics.ps1'),'utf8'),15000))}
+    catch{}
+   }
+   tick()
+   return {snapshot,measured:{...stats}}
+  })().finally(()=>{diagnosticPending=null})
+ }
+ const {snapshot,measured}=await diagnosticPending
+ const report=describeDiagnostics(measured,snapshot,question)
+ if(!useModel || !state.model || !snapshot || !/объясни|посоветуй|что делать|что поменять/i.test(question))return report
+ try{
+  const suggestion=await ask(state.model,question,measured,state.active,[],fetch,report)
+  return report+'\n\nСовет Vikhr · '+suggestion
+ }catch{return report}
 }
 function openMain(){main.show();main.focus()}
 let update={status:'Проверка ещё не выполнялась'},checking=false,chatting=false,history=[]
@@ -153,11 +211,11 @@ async function action(op,id,arg){
   if(!id)return 'Не удалось расслышать команду'
  }
  // fall through to the same allowlist as text commands
+ case 'diagnose':return diagnose('Совет')
  case 'command':{
   const key=resolveCommand(String(id))
   if(key)return activate(key)
-  if(/памят|оперативк|озу|\bram\b/i.test(id))return 'Сейчас занято '+stats.ram+'% RAM. Нажми Ctrl + Shift + Esc → Процессы → Память. Проверь верхние строки. Сохрани работу перед закрытием приложений.'
-  if(/процессор|\bcpu\b/i.test(id))return 'Загрузка CPU '+(stats.cpu??'—')+'%. Открой диспетчер задач (Ctrl + Shift + Esc) и отсортируй процессы по ЦП. Одного замера недостаточно для диагноза.'
+  if(isDiagnostic(String(id)))return diagnose(String(id),true)
   if(state.model&&String(id).trim()&&!/^совет$/i.test(String(id).trim())){
    if(chatting)return 'Kaizen ещё отвечает'
    chatting=true
@@ -169,7 +227,6 @@ async function action(op,id,arg){
    }catch{return 'Модель недоступна. Проверь Ollama или введи «Совет».'}
    finally{chatting=false}
   }
-  if(/совет|почему|диагност|тормоз|лагает/i.test(id))return stats.ram>85?'Память занята более чем на 85%. Проверь тяжёлые вкладки и приложения.':stats.cpu>80?'Высокая нагрузка на процессор. Сравни процессы в диспетчере задач.':'Сейчас явной перегрузки CPU и RAM нет. Повтори проверку при замедлении.'
   return 'Пример: Кайдзен, включи игровой режим'
  }
  case 'updates':await shell.openExternal('https://github.com/JEXTOR231/NEXORA/releases');break
@@ -182,7 +239,7 @@ else{
  app.on('second-instance',()=>main&&openMain())
  app.whenReady().then(()=>{
  const make=(isDock)=>{
-  const w=new BrowserWindow({width:isDock?74:1120,height:isDock?334:730,minWidth:isDock?0:820,minHeight:isDock?0:590,show:false,frame:false,transparent:isDock,alwaysOnTop:isDock,skipTaskbar:isDock,resizable:!isDock,backgroundColor:isDock?'#00000000':'#161922',webPreferences:{preload:path.join(dir,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false}})
+  const w=new BrowserWindow({width:isDock?44:1160,height:isDock?166:750,minWidth:isDock?0:820,minHeight:isDock?0:590,show:false,frame:false,transparent:isDock,alwaysOnTop:isDock,skipTaskbar:isDock,resizable:!isDock,backgroundColor:isDock?'#00000000':'#161922',webPreferences:{preload:path.join(dir,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false}})
   w.webContents.setWindowOpenHandler(()=>({action:'deny'}));w.webContents.on('will-navigate',e=>e.preventDefault())
   w.loadFile(path.join(dir,'index.html'),{hash:isDock?'dock':'home'})
   return w
@@ -199,7 +256,7 @@ else{
  main.on('minimize',()=>{if(!state.dock)reschedule()})
  main.on('restore',()=>{if(!state.dock)reschedule()})
  main.once('show',reschedule)
- app.once('will-quit',()=>{watcher?.kill();clearInterval(timer)})
+ app.once('will-quit',()=>{watcher?.kill();clearInterval(timer);clearInterval(gpuTimer)})
  if(state.check)checkUpdates()
  })
  let quitting=false,exiting=false

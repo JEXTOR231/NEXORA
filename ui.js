@@ -65,10 +65,11 @@ async function start(){
   const f=element(host,'div','');f.id='fly';f.hidden=true
   element(f,'small','KAIZEN　/　').id='label';element(f,'b','').id='current'
   ids.forEach(k=>element(f,'button',modes[k][0],'',async()=>{await call('open');await call('apply',k)}))
+  nx.listen('dock-collapse',()=>{f.hidden=true})
   host.onmouseenter=()=>{call('expand',true);f.hidden=false}
   document.documentElement.onmouseleave=()=>{call('expand',false);f.hidden=true}
  }else{
-  for(let i=0;i<17;i++)element($('art'),'i','').style.setProperty('--i',i)
+
   const dlg=document.querySelector('dialog')
   ids.forEach(k=>element($('start'),'button',modes[k][0]+'　→','',()=>{selected=k;call('setup',k);dlg.close();render()}))
   if(s.first)dlg.showModal()
@@ -102,6 +103,7 @@ async function start(){
   document.querySelectorAll('[data-do]').forEach(b=>b.onclick=async()=>{
    const op=b.dataset.do
    if(op==='voice')$('reply').textContent='Слушаю до 7 секунд…'
+   if(op==='diagnose')$('reply').textContent='Собираю показатели Windows…'
    if(op==='test')$('reply').textContent='Идёт измерение…'
    b.disabled=true
    try{await call(op,selected)}finally{b.disabled=op==='reset'&&!s.restore}
