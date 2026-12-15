@@ -1,3 +1,4 @@
+import {latest,download,models,ask} from './services.mjs'
 import {app,BrowserWindow,ipcMain,dialog,screen,shell,globalShortcut} from 'electron'
 import {execFile,spawn} from 'node:child_process'
 import {promisify} from 'node:util'
@@ -11,7 +12,7 @@ const root=process.env.SystemRoot||'C:\\Windows'
 const sys=name=>path.join(root,'System32',name)
 const ps=async(script,timeout=14000)=>(await run(sys('WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new();"+script],{windowsHide:true,timeout})).stdout.trim()
 const file=path.join(app.getPath('userData'),'settings-v1.json')
-let state={apps:{work:[],gaming:[],development:[]},active:'work',dock:true,left:false,opacity:92,auto:false,power:{},restore:'',results:[],first:true}
+let state={eco:true,check:true,fetchZip:false,model:'',apps:{work:[],gaming:[],development:[]},active:'work',dock:true,left:false,opacity:92,auto:false,power:{},restore:'',results:[],first:true}
 if(fs.existsSync(file))Object.assign(state,JSON.parse(fs.readFileSync(file,'utf8')))
 let main,dock,stats={cpu:null,ram:null,gpu:null,model:os.cpus()[0].model,total:Math.round(os.totalmem()/1073741824)},expanded=false,full=false
 function emit(k,v){for(const w of [main,dock])if(w&&!w.isDestroyed())w.webContents.send(k,v)}
@@ -67,11 +68,27 @@ function tick(){
  emit('stats',stats)
 }
 let lastForeground=''
+let watcher=null,timer=null
+function reschedule(){
+ clearInterval(timer)
+ const visible=main.isVisible()&&!main.isMinimized()
+ const watching=state.dock||state.auto
+ const need=process.platform==='win32'&&(watching||(!state.eco&&visible))
+ if(watcher){watcher.kill();watcher=null}
+ if(!watching)full=false
+ stats.gpu=null
+ if(need)monitor()
+ if(visible||state.dock){
+  tick()
+  timer=setInterval(()=>{if(!full||(!main.isMinimized()&&main.isVisible()))tick()},state.eco?5000:1500)
+ }
+}
 function monitor(){
- const script=fs.readFileSync(path.join(dir,'monitor.ps1'),'utf8')
+ const script='$eco=$'+state.eco+';'+fs.readFileSync(path.join(dir,'monitor.ps1'),'utf8')
  const proc=spawn(sys('WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,stdio:['ignore','pipe','ignore']})
- let buffer=''
+ watcher=proc;let buffer=''
  proc.stdout.setEncoding('utf8').on('data',data=>{
+  if(watcher!==proc)return
   const parts=(buffer+data).split('\n');buffer=parts.pop()
   for(const row of parts){
    try{
@@ -86,13 +103,33 @@ function monitor(){
    }catch{}
   }
  })
- proc.on('error',()=>{});app.once('will-quit',()=>proc.kill())
+ proc.on('error',()=>{});proc.on('close',()=>{if(watcher===proc)watcher=null})
 }
 function openMain(){main.show();main.focus()}
+let update={status:'Проверка ещё не выполнялась'},checking=false,chatting=false,history=[]
+function status(v){update=v;emit('update',v)}
+async function checkUpdates(manual=false){
+ if(checking)return
+ checking=true;status({status:'Проверяю GitHub…'})
+ try{
+  const result=await latest(app.getVersion())
+  if(!result.asset){status(result);return}
+  if(!manual&&!state.fetchZip){status({status:result.status,available:true});return}
+  status({status:'Загрузка и проверка SHA-256…'})
+  const file=await download(result.asset,app.getPath('downloads'))
+  status({status:'Архив проверен. Закрой NEXORA, распакуй и запусти Install.cmd.',file})
+ }catch{status({status:'Не удалось проверить или загрузить обновление. Повтори позже.'})}
+ finally{checking=false}
+}
 async function action(op,id,arg){
  const valid=Object.hasOwn(state.apps,id)
  switch(op){
- case 'init':return {state,stats}
+ case 'init':return {state,stats,update}
+ case 'check':return checkUpdates(id===true)
+ case 'locate':if(update.file)shell.showItemInFolder(update.file);break
+ case 'models':try{return await models()}catch{return []}
+ case 'model':state.model=String(id);history=[];save();break
+ case 'clear':history=[];break
  case 'expand':expanded=!!id;position();break
  case 'open':openMain();break
  case 'setup':if(valid){state.active=id;state.first=false;save()}break
@@ -102,7 +139,7 @@ async function action(op,id,arg){
  }break
  case 'remove':if(valid&&Number.isInteger(arg)){state.apps[id].splice(arg,1);save()}break
  case 'power':if(valid){state.power[id]=!!arg;save()}break
- case 'setting':if(['dock','left','auto','opacity'].includes(id)){state[id]=id==='opacity'?Math.max(45,Math.min(100,Number(arg)||92)):!!arg;save();position()}break
+ case 'setting':if(['dock','left','auto','opacity','check','fetchZip','eco'].includes(id)){state[id]=id==='opacity'?Math.max(45,Math.min(100,Number(arg)||92)):!!arg;save();if(['eco','dock','auto'].includes(id))reschedule();position()}break
  case 'apply':return activate(id)
  case 'reset':await restore();return 'Исходная схема питания восстановлена'
  case 'test':{
@@ -119,7 +156,18 @@ async function action(op,id,arg){
  case 'command':{
   const key=resolveCommand(String(id))
   if(key)return activate(key)
-  if(/совет|почему|диагност/i.test(id))return stats.ram>85?'Память занята более чем на 85%. Проверь тяжёлые вкладки и приложения.':stats.cpu>80?'Высокая нагрузка на процессор. Сравни процессы в диспетчере задач.':'Сейчас явной перегрузки CPU и RAM нет. Повтори проверку при замедлении.'
+  if(state.model&&String(id).trim()&&!/^совет$/i.test(String(id).trim())){
+   if(chatting)return 'Kaizen ещё отвечает'
+   chatting=true
+   const question=String(id).slice(0,2000)
+   try{
+    const reply=await ask(state.model,question,stats,state.active,history)
+    history=[...history,{role:'user',content:question},{role:'assistant',content:reply}].slice(-6)
+    return reply
+   }catch{return 'Модель недоступна. Проверь Ollama или введи «Совет».'}
+   finally{chatting=false}
+  }
+  if(/совет|почему|диагност|тормоз|лагает/i.test(id))return stats.ram>85?'Память занята более чем на 85%. Проверь тяжёлые вкладки и приложения.':stats.cpu>80?'Высокая нагрузка на процессор. Сравни процессы в диспетчере задач.':'Сейчас явной перегрузки CPU и RAM нет. Повтори проверку при замедлении.'
   return 'Пример: Кайдзен, включи игровой режим'
  }
  case 'updates':await shell.openExternal('https://github.com/JEXTOR231/NEXORA/releases');break
@@ -146,7 +194,11 @@ else{
  main.once('ready-to-show',openMain);dock.once('ready-to-show',position)
  screen.on('display-metrics-changed',position)
  globalShortcut.register('CommandOrControl+Shift+Space',openMain)
- tick();setInterval(tick,1500);if(process.platform==='win32')monitor()
+ main.on('minimize',()=>{if(!state.dock)reschedule()})
+ main.on('restore',()=>{if(!state.dock)reschedule()})
+ main.once('show',reschedule)
+ app.once('will-quit',()=>{watcher?.kill();clearInterval(timer)})
+ if(state.check)checkUpdates()
  })
  let quitting=false,exiting=false
  app.on('before-quit',e=>{if(state.restore&&!quitting){e.preventDefault();quitting=true;restore().catch(()=>{}).finally(()=>app.quit())}else exiting=true})

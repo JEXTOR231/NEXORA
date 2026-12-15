@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id),mini=location.hash==='#dock'
 const modes={work:['Работа','Почта, документы и встречи','#70c1b2'],development:['Разработка','Редактор, терминал и инструменты','#a895eb'],gaming:['Игры','Лаунчер, игра и голосовой чат','#ec865e']}
-const ids=Object.keys(modes),keys=['dock','left','opacity','auto']
+const ids=Object.keys(modes),keys=['dock','left','opacity','auto','eco','check','fetchZip']
 let s,selected,stats
 function element(parent,tag,text,cls,fn){
  const el=document.createElement(tag);el.className=cls||'';el.textContent=text
@@ -22,8 +22,9 @@ function metrics(){
  $('hardware').textContent=[stats.model,stats.total+' ГБ RAM',stats.video].filter(Boolean).join(' · ')
 }
 function render(){
+ $('gpu').parentElement.classList.toggle('eco',s.eco)
  if(mini){
-  $('rail').className=s.left?'left':''
+  $('rail').className=(s.left?'left':'')+(s.eco?' eco':'')
   $('current').textContent=modes[s.active][0]
   return
  }
@@ -71,6 +72,26 @@ async function start(){
   const dlg=document.querySelector('dialog')
   ids.forEach(k=>element($('start'),'button',modes[k][0]+'　→','',()=>{selected=k;call('setup',k);dlg.close();render()}))
   if(s.first)dlg.showModal()
+  let update=init.update
+  function showUpdate(v){
+   update=v;$('update').textContent=v.status
+   $('checkNow').textContent=v.available?'Загрузить':'Проверить'
+   $('locate').hidden=!v.file
+  }
+  showUpdate(update);nx.listen('update',showUpdate)
+  $('checkNow').onclick=()=>call('check',!!update.available)
+  $('locate').onclick=()=>call('locate')
+  function choices(list){
+   const el=$('models');el.replaceChildren(new Option('Без модели',''))
+   for(const name of new Set([s.model,...list].filter(Boolean)))el.add(new Option(name,name))
+   el.value=s.model
+  }
+  choices([])
+  $('scan').onclick=async()=>{
+   const models=await call('models');choices(models)
+   $('modelnote').textContent=models.length?'Выбери модель в списке.':'Нет локальных моделей или Ollama не запущена.'
+  }
+  $('models').onchange=e=>call('model',e.target.value)
   $('power').onchange=e=>call('power',selected,e.target.checked)
   keys.forEach(k=>$(k).onchange=e=>call('setting',k,k==='opacity'?e.target.value:e.target.checked))
   document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{
@@ -85,7 +106,8 @@ async function start(){
    b.disabled=true
    try{await call(op,selected)}finally{b.disabled=op==='reset'&&!s.restore}
   })
-  document.querySelector('form').onsubmit=e=>{e.preventDefault();call('command',$('command').value);$('command').value=''}
+  document.querySelector('form').onsubmit=async e=>{e.preventDefault();const q=$('command').value.trim();if(!q)return
+   $('command').value='';$('reply').textContent='Kaizen…';await call('command',q);$('reply').scrollTop=0}
  }
  nx.listen('state',v=>{if(s.active!==v.active)selected=v.active;s=v;render()})
  nx.listen('stats',v=>{stats=v;metrics()})

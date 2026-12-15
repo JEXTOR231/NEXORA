@@ -10,7 +10,7 @@ public class Foreground {
  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
 }
 '@
-$video = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ', '
+if(!$eco){$video = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ', '}
 $gpu=$null
 $i=0
 while($true){
@@ -22,10 +22,10 @@ while($true){
  $null=[Foreground]::GetWindowThreadProcessId($h,[ref]$procId)
  $p=Get-Process -Id $procId -ErrorAction SilentlyContinue
  $full=($p.Name -ne 'explorer' -and $r.L -le $b.Left -and $r.R -ge $b.Right -and $r.T -le $b.Top -and $r.B -ge $b.Bottom)
- if(($i++ % 5) -eq 0){
+ if(!$eco -and ($i++ % 5) -eq 0){
   $engines=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue | Where-Object Name -like '*engtype_3D'
   if($engines){$gpu=[Math]::Min(100.0,[double](($engines | Measure-Object UtilizationPercentage -Sum).Sum))}
  }
  @{gpu=$gpu;video=$video;full=$full;path=$p.Path}|ConvertTo-Json -Compress
- Start-Sleep -Milliseconds 950
+ if($eco){Start-Sleep -Seconds 3}else{Start-Sleep -Milliseconds 950}
 }

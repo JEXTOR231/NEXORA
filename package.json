@@ -1,1 +1,1 @@
-{"name":"nexora","productName":"NEXORA","version":"0.2.0","main":"main.mjs","scripts":{"start":"electron .","test":"node --test"},"devDependencies":{"electron":"45.7.0"}}
+{"name":"nexora","productName":"NEXORA","version":"0.3.0","main":"main.mjs","scripts":{"start":"electron .","test":"node --test"},"devDependencies":{"electron":"45.7.0"}}
