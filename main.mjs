@@ -156,6 +156,8 @@ async function action(op,id,arg){
  case 'command':{
   const key=resolveCommand(String(id))
   if(key)return activate(key)
+  if(/памят|оперативк|озу|\bram\b/i.test(id))return 'Сейчас занято '+stats.ram+'% RAM. Нажми Ctrl + Shift + Esc → Процессы → Память. Проверь верхние строки. Сохрани работу перед закрытием приложений.'
+  if(/процессор|\bcpu\b/i.test(id))return 'Загрузка CPU '+(stats.cpu??'—')+'%. Открой диспетчер задач (Ctrl + Shift + Esc) и отсортируй процессы по ЦП. Одного замера недостаточно для диагноза.'
   if(state.model&&String(id).trim()&&!/^совет$/i.test(String(id).trim())){
    if(chatting)return 'Kaizen ещё отвечает'
    chatting=true
@@ -175,7 +177,7 @@ async function action(op,id,arg){
  case 'quit':app.quit();break
  }
 }
-if(!app.requestSingleInstanceLock())app.quit()
+if(process.platform==="win32"&&!app.requestSingleInstanceLock())app.quit()
 else{
  app.on('second-instance',()=>main&&openMain())
  app.whenReady().then(()=>{

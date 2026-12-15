@@ -55,7 +55,7 @@ export async function ask(model,text,stats,active,history,request=fetch){
  if(!(await models(request)).includes(model))throw Error('Выбери установленную модель')
  const {cpu,ram,gpu,total,video}=stats
  const system='Ты Kaizen, помощник NEXORA. Отвечай кратко по-русски. Ты не выполняешь команды. Не предлагай отключать защиту, менять BIOS или разгонять железо. Объясняй неопределённость. Текущие показатели в процентах, total в ГБ: '+JSON.stringify({cpu,ram,gpu,total,video,active})
- const res=await request(local+'chat',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(90000),body:JSON.stringify({model,keep_alive:0,stream:false,messages:[{role:'system',content:system},...history.slice(-6),{role:'user',content:text}],options:{num_predict:480}})})
+ const res=await request(local+'chat',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(90000),body:JSON.stringify({model,keep_alive:0,stream:false,messages:[{role:'system',content:system},...history.slice(-6),{role:'user',content:text}],options:{num_predict:240,num_thread:2}})})
  if(!res.ok)throw Error('Ошибка модели')
  const answer=(await res.json()).message?.content?.trim()
  if(!answer)throw Error('Нет ответа модели')
